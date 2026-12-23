@@ -27,16 +27,27 @@ select,button{font:inherit;background:var(--panel);color:var(--ink);border:1px s
 #fill{height:100%;width:0;background:var(--brass)}
 #meter::after{content:"";position:absolute;left:50%;top:-4px;height:16px;width:2px;background:var(--ink)}
 footer{color:var(--dim)}
+[hidden]{display:none!important}
+#setup button{min-width:64px;min-height:56px;font-size:1.5rem}
+#target{font:700 4.5rem Georgia,serif;min-width:3ch}
+#set{margin-top:14px;padding:0 36px;background:var(--brass)!important;color:var(--panel)!important}
+#clock{font-size:1.4rem;color:var(--brass)}
 </style>
 </head>
 <body>
 <header>
-  <label>Order <select id="order"><option value="abc">A to Z</option><option value="random">Random</option></select></label>
+  <label>Mode <select id="mode"><option value="abc">A to Z</option><option value="random">Random</option><option value="trial">Time Trial</option></select></label>
   <label>Speed <select id="speed"><option value="300">Slow</option><option value="200">Medium</option><option value="120">Fast</option></select></label>
   <button id="hear">Hear it</button>
 </header>
 
 <main>
+  <div id="setup" hidden>
+    <p>How many letters? You get one second for each.</p>
+    <div class="row"><button id="minus" aria-label="Fewer letters">−</button><span id="target">10</span><button id="plus" aria-label="More letters">+</button></div>
+    <button id="set">Set</button>
+  </div>
+  <p id="clock" hidden></p>
   <div id="letter">A</div>
   <div class="row" id="pattern"></div>
   <p id="msg" aria-live="polite"></p>
@@ -54,6 +65,7 @@ const CODE={A:".-",B:"-...",C:"-.-.",D:"-..",E:".",F:"..-.",G:"--.",H:"....",I:"
 const LETTERS=Object.keys(CODE);
 const $=id=>document.getElementById(id);
 let letter="A",step=0,score=0,start=null,locked=false,audio,osc,frame;
+let target=10,running=false,done=0,pending,ticker;
 
 // A press shorter than this (ms) is a dot, otherwise a dash
 const limit=()=>+$("speed").value;
@@ -64,10 +76,46 @@ function show(msg=""){
   $("pattern").innerHTML=[...CODE[letter]].map(c=>`<span class="s ${c=="-"?"dash":""}" aria-label="${c=="-"?"dash":"dot"}"></span>`).join("");
   $("msg").textContent=msg;
 }
+const mode=()=>$("mode").value;
+function randomLetter(){
+  let n;do{n=LETTERS[Math.random()*26|0]}while(n==letter);
+  letter=n;
+}
 function next(){
-  if($("order").value=="abc") letter=LETTERS[(LETTERS.indexOf(letter)+1)%26];
-  else{let n;do{n=LETTERS[Math.random()*26|0]}while(n==letter);letter=n}
+  if(mode()=="abc") letter=LETTERS[(LETTERS.indexOf(letter)+1)%26];
+  else randomLetter();
   show();
+}
+// Show or hide the letter, its pattern and the Hear it button
+function play(on){
+  for(const id of ["letter","pattern","hear"]) $(id).hidden=!on;
+}
+function reset(){
+  clearTimeout(pending);clearInterval(ticker);release();
+  running=false;
+}
+function trialSetup(msg=""){
+  reset();locked=true;
+  play(false);
+  $("setup").hidden=false;$("clock").hidden=true;
+  $("msg").textContent=msg;
+}
+function countdown(n){
+  $("clock").textContent=`${target} letters in ${target} seconds`;
+  $("msg").textContent=`Get ready... ${n}`;
+  pending=setTimeout(()=>n>1?countdown(n-1):begin(),1000);
+}
+function begin(){
+  running=true;done=0;
+  randomLetter();play(true);show();
+  const end=performance.now()+target*1000;
+  const tick=()=>{
+    const left=end-performance.now();
+    if(left<=0) return trialSetup(`Time's up! You got ${done} of ${target}.`);
+    $("clock").textContent=`${Math.ceil(left/1000)}s left, ${done} of ${target}`;
+  };
+  tick();
+  ticker=setInterval(tick,100);
 }
 function beep(at,dur){
   audio=audio||new (window.AudioContext||window.webkitAudioContext)();
@@ -110,19 +158,24 @@ function up(){
     $("msg").textContent="";
     if(step==CODE[letter].length){
       locked=true;
-      $("score").textContent="Letters learned this round: "+(++score);
       $("msg").textContent="You got it!";
-      setTimeout(next,900);
+      if(running){
+        if(++done==target) return trialSetup(`You did it! All ${target} letters.`);
+        pending=setTimeout(next,250);
+      }else{
+        $("score").textContent="Letters learned this round: "+(++score);
+        pending=setTimeout(next,900);
+      }
     }
   }else{
     locked=true;
     marks[step].classList.add("miss");
     $("msg").textContent=`That was a ${got=="."?"dot":"dash"}. Try this letter again.`;
-    setTimeout(()=>show(),1200);
+    pending=setTimeout(()=>show(),running?500:1200);
   }
 }
 
-document.addEventListener("pointerdown",e=>{if(!e.target.closest("header")&&e.button==0)down()});
+document.addEventListener("pointerdown",e=>{if(!e.target.closest("header,#setup")&&e.button==0)down()});
 document.addEventListener("pointerup",up);
 document.addEventListener("pointercancel",release);
 document.addEventListener("keydown",e=>{if(e.code=="Space"){e.preventDefault();if(!e.repeat)down()}});
@@ -136,7 +189,27 @@ $("hear").onclick=e=>{
   for(const c of CODE[letter]){const d=c=="."?unit:unit*3;beep(t,d);t+=d+unit}
 };
 $("speed").onchange=e=>e.target.blur();
-$("order").onchange=e=>{e.target.blur();if(!locked)next()};
+$("mode").onchange=e=>{
+  e.target.blur();
+  $("score").hidden=mode()=="trial";
+  if(mode()=="trial") return trialSetup();
+  reset();play(true);
+  $("setup").hidden=$("clock").hidden=true;
+  letter="A";
+  if(mode()=="random") randomLetter();
+  show();
+};
+function change(by){
+  target=Math.min(100,Math.max(10,target+by));
+  $("target").textContent=target;
+}
+$("minus").onclick=e=>{e.currentTarget.blur();change(-5)};
+$("plus").onclick=e=>{e.currentTarget.blur();change(5)};
+$("set").onclick=e=>{
+  e.currentTarget.blur();
+  $("setup").hidden=true;$("clock").hidden=false;
+  countdown(3);
+};
 show();
 </script>
 </body>
